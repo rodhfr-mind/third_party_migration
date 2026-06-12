@@ -412,13 +412,11 @@ footer {
     font-weight: 750;
 }
 
-[data-testid="stTextArea"] textarea {
-    color: #eadfff;
-    background: #241b31;
-    border-color: #49365f;
-    font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-    font-size: 0.78rem;
-    line-height: 1.55;
+.code-editor-label {
+    color: #443b50;
+    font-size: 0.86rem;
+    font-weight: 700;
+    margin: 0.9rem 0 0.45rem;
 }
 
 .code-result {

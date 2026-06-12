@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 import streamlit as st
+from code_editor import code_editor
 
 
 st.set_page_config(
@@ -129,6 +130,7 @@ def init_state() -> None:
         "transformation_preview": None,
         "transformation_output": "",
         "transformation_applied": False,
+        "editor_revision": 0,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -415,13 +417,49 @@ def render_advanced_treatment() -> None:
         if st.button("Carregar modelo", key="load_transformation_template"):
             st.session_state.transformation_code = TRANSFORMATION_TEMPLATES[template]
             st.session_state.transformation_preview = None
+            st.session_state.editor_revision += 1
             st.rerun()
 
-        code = st.text_area(
-            "Código Python",
-            key="transformation_code",
-            height=230,
-            help="Bibliotecas disponíveis: pandas como pd e o DataFrame como df.",
+        st.markdown(
+            '<div class="code-editor-label">Código Python</div>',
+            unsafe_allow_html=True,
+        )
+        editor_response = code_editor(
+            st.session_state.transformation_code,
+            lang="python",
+            theme="light",
+            shortcuts="vscode",
+            height="310px",
+            allow_reset=False,
+            response_mode=["debounce", "blur"],
+            options={
+                "fontSize": 14,
+                "showGutter": True,
+                "showLineNumbers": True,
+                "showPrintMargin": False,
+                "tabSize": 4,
+                "useSoftTabs": True,
+                "wrap": True,
+            },
+            props={
+                "enableBasicAutocompletion": True,
+                "enableLiveAutocompletion": True,
+                "enableSnippets": True,
+            },
+            component_props={
+                "style": {
+                    "border": "1px solid #cfd4dc",
+                    "borderRadius": "10px",
+                    "boxShadow": "0 1px 3px rgba(16, 24, 40, 0.08)",
+                }
+            },
+            key=f"python_editor_{st.session_state.editor_revision}",
+        )
+        if editor_response.get("id"):
+            st.session_state.transformation_code = editor_response["text"]
+        code = st.session_state.transformation_code
+        st.caption(
+            "Disponíveis no editor: `df` como DataFrame e `pd` como pandas."
         )
 
         test_col, apply_col, reset_col = st.columns(3)
