@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import contextlib
 import io
 import time
 from dataclasses import dataclass
@@ -77,6 +79,35 @@ DEMO_DATA = pd.DataFrame(
     }
 )
 
+TRANSFORMATION_TEMPLATES = {
+    "Personalizado": """# O DataFrame está disponível na variável df.
+# Altere df diretamente ou atribua outro DataFrame a result.
+
+df["nome_funcionario"] = df["nome_funcionario"].str.strip().str.title()
+result = df
+""",
+    "Limpar textos": """# Remove espaços extras de todas as colunas de texto.
+for coluna in df.select_dtypes(include="object").columns:
+    df[coluna] = df[coluna].str.strip()
+
+result = df
+""",
+    "Remover duplicados": """# Mantém apenas o primeiro registro de cada e-mail.
+result = df.drop_duplicates(subset=["email"], keep="first")
+""",
+    "Corrigir e-mails": """# Normaliza e-mails e remove registros sem formato válido.
+df["email"] = df["email"].str.strip().str.lower()
+result = df[df["email"].str.contains("@", na=False)]
+""",
+    "Renomear colunas": """# Ajuste os nomes conforme as colunas do seu arquivo.
+result = df.rename(columns={
+    "nome_funcionario": "nome",
+    "documento": "cpf",
+    "setor": "departamento",
+})
+""",
+}
+
 
 def load_css() -> None:
     with open("styles.css", encoding="utf-8") as css_file:
@@ -89,9 +120,15 @@ def init_state() -> None:
         "source": "Gupy",
         "migration_name": "Migração de colaboradores",
         "data": None,
+        "original_data": None,
         "file_name": None,
+        "loaded_file_id": None,
         "mapping": {},
         "migration_done": False,
+        "transformation_code": TRANSFORMATION_TEMPLATES["Personalizado"],
+        "transformation_preview": None,
+        "transformation_output": "",
+        "transformation_applied": False,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -248,6 +285,214 @@ def read_uploaded_file(uploaded_file) -> pd.DataFrame:
     return pd.read_excel(io.BytesIO(file_bytes))
 
 
+def set_source_data(data: pd.DataFrame, file_name: str, file_id: str) -> None:
+    st.session_state.original_data = data.copy(deep=True)
+    st.session_state.data = data.copy(deep=True)
+    st.session_state.file_name = file_name
+    st.session_state.loaded_file_id = file_id
+    st.session_state.mapping = {}
+    st.session_state.transformation_preview = None
+    st.session_state.transformation_output = ""
+    st.session_state.transformation_applied = False
+
+
+def validate_transformation_code(code: str) -> ast.AST:
+    tree = ast.parse(code, mode="exec")
+    forbidden_nodes = (
+        ast.Import,
+        ast.ImportFrom,
+        ast.Global,
+        ast.Nonlocal,
+        ast.With,
+        ast.AsyncWith,
+        ast.ClassDef,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.Lambda,
+        ast.Try,
+        ast.Raise,
+        ast.Delete,
+    )
+    forbidden_calls = {
+        "breakpoint",
+        "compile",
+        "eval",
+        "exec",
+        "globals",
+        "help",
+        "input",
+        "locals",
+        "open",
+        "vars",
+        "__import__",
+    }
+
+    for node in ast.walk(tree):
+        if isinstance(node, forbidden_nodes):
+            raise ValueError(
+                "Imports, funções, classes e acesso a arquivos não são permitidos."
+            )
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            raise ValueError("Atributos internos do Python não são permitidos.")
+        if isinstance(node, ast.Name) and node.id.startswith("__"):
+            raise ValueError("Nomes internos do Python não são permitidos.")
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in forbidden_calls
+        ):
+            raise ValueError(f"A função '{node.func.id}' não é permitida.")
+    return tree
+
+
+def execute_transformation(
+    source: pd.DataFrame, code: str
+) -> tuple[pd.DataFrame, str]:
+    tree = validate_transformation_code(code)
+    safe_builtins = {
+        "abs": abs,
+        "all": all,
+        "any": any,
+        "bool": bool,
+        "dict": dict,
+        "enumerate": enumerate,
+        "float": float,
+        "int": int,
+        "len": len,
+        "list": list,
+        "max": max,
+        "min": min,
+        "range": range,
+        "round": round,
+        "set": set,
+        "sorted": sorted,
+        "str": str,
+        "sum": sum,
+        "tuple": tuple,
+        "zip": zip,
+    }
+    namespace = {
+        "__builtins__": safe_builtins,
+        "df": source.copy(deep=True),
+        "pd": pd,
+    }
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        exec(compile(tree, "<tratamento-avancado>", "exec"), namespace)
+
+    result = namespace.get("result", namespace["df"])
+    if not isinstance(result, pd.DataFrame):
+        raise TypeError("O código deve manter 'df' ou definir 'result' como DataFrame.")
+    if result.columns.duplicated().any():
+        raise ValueError("O resultado contém nomes de colunas duplicados.")
+    return result.reset_index(drop=True), output.getvalue()
+
+
+def render_advanced_treatment() -> None:
+    data = st.session_state.data
+    if data is None:
+        return
+
+    with st.expander("⚙ Tratamento avançado com Python", expanded=False):
+        st.markdown(
+            """
+            <div class="advanced-intro">
+                <strong>Transforme os dados antes do mapeamento</strong>
+                <span>Use <code>df</code> como DataFrame de entrada e atribua o resultado a <code>result</code>.</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.warning(
+            "Recurso para operadores autorizados. Imports, arquivos e funções do sistema estão bloqueados."
+        )
+
+        template = st.selectbox(
+            "Começar com um modelo",
+            list(TRANSFORMATION_TEMPLATES),
+            key="transformation_template",
+        )
+        if st.button("Carregar modelo", key="load_transformation_template"):
+            st.session_state.transformation_code = TRANSFORMATION_TEMPLATES[template]
+            st.session_state.transformation_preview = None
+            st.rerun()
+
+        code = st.text_area(
+            "Código Python",
+            key="transformation_code",
+            height=230,
+            help="Bibliotecas disponíveis: pandas como pd e o DataFrame como df.",
+        )
+
+        test_col, apply_col, reset_col = st.columns(3)
+        with test_col:
+            test_clicked = st.button(
+                "Testar transformação",
+                type="primary",
+                use_container_width=True,
+            )
+        with apply_col:
+            apply_clicked = st.button(
+                "Aplicar aos dados",
+                use_container_width=True,
+                disabled=st.session_state.transformation_preview is None,
+            )
+        with reset_col:
+            reset_clicked = st.button(
+                "Restaurar original",
+                use_container_width=True,
+                disabled=st.session_state.original_data is None,
+            )
+
+        if test_clicked:
+            try:
+                preview, output = execute_transformation(data, code)
+                st.session_state.transformation_preview = preview
+                st.session_state.transformation_output = output
+                st.session_state.transformation_applied = False
+                st.rerun()
+            except Exception as error:
+                st.session_state.transformation_preview = None
+                st.error(f"Erro no tratamento: {error}")
+
+        if apply_clicked:
+            st.session_state.data = st.session_state.transformation_preview.copy(
+                deep=True
+            )
+            st.session_state.mapping = {}
+            st.session_state.transformation_preview = None
+            st.session_state.transformation_applied = True
+            st.rerun()
+
+        if reset_clicked:
+            st.session_state.data = st.session_state.original_data.copy(deep=True)
+            st.session_state.mapping = {}
+            st.session_state.transformation_preview = None
+            st.session_state.transformation_output = ""
+            st.session_state.transformation_applied = False
+            st.rerun()
+
+        preview = st.session_state.transformation_preview
+        if preview is not None:
+            before_rows, before_columns = data.shape
+            after_rows, after_columns = preview.shape
+            st.markdown(
+                f"""
+                <div class="code-result">
+                    <strong>Teste concluído</strong>
+                    <span>{before_rows} → {after_rows} linhas · {before_columns} → {after_columns} colunas</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.dataframe(preview.head(10), use_container_width=True, hide_index=True)
+            if st.session_state.transformation_output:
+                st.code(st.session_state.transformation_output, language="text")
+
+        if st.session_state.transformation_applied:
+            st.success("Transformação aplicada. O mapeamento usará estes dados.")
+
+
 def render_upload() -> None:
     section_intro(
         "ETAPA 2 DE 5",
@@ -263,8 +508,13 @@ def render_upload() -> None:
 
     if uploaded_file:
         try:
-            st.session_state.data = read_uploaded_file(uploaded_file)
-            st.session_state.file_name = uploaded_file.name
+            file_id = f"{uploaded_file.name}:{uploaded_file.size}"
+            if st.session_state.loaded_file_id != file_id:
+                set_source_data(
+                    read_uploaded_file(uploaded_file),
+                    uploaded_file.name,
+                    file_id,
+                )
         except Exception as error:
             st.error(f"Não foi possível ler o arquivo: {error}")
 
@@ -273,8 +523,11 @@ def render_upload() -> None:
         unsafe_allow_html=True,
     )
     if st.button("Usar arquivo de demonstração", use_container_width=True):
-        st.session_state.data = DEMO_DATA.copy()
-        st.session_state.file_name = "colaboradores_demonstracao.csv"
+        set_source_data(
+            DEMO_DATA,
+            "colaboradores_demonstracao.csv",
+            "demo-data",
+        )
         st.rerun()
 
     data = st.session_state.data
@@ -293,6 +546,7 @@ def render_upload() -> None:
             unsafe_allow_html=True,
         )
         st.dataframe(data.head(5), use_container_width=True, hide_index=True)
+        render_advanced_treatment()
 
     if footer_actions(next_disabled=data is None or data.empty):
         go_to(2)
